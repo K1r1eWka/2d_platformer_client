@@ -1,6 +1,7 @@
 # Run: python online_game.py <client_id> [room_id] [pink|owlet|dude]
 
 import json
+import os
 import random
 import sys
 import threading
@@ -12,40 +13,63 @@ from websockets.sync.client import connect
 from characters import CHARACTER_TYPES, create_character
 from screen_presenter import present
 
-BACKGROUNDS_DIR = Path(__file__).resolve().parent / "assets" / "characters" / "backgrounds"
+BACKGROUNDS_DIR = (
+    Path(__file__).resolve().parent / "assets" / "characters" / "backgrounds"
+)
 
 SERVER = "ws://127.0.0.1:8000"
+from platforms import Ground
 
-# Virtual field the whole game is drawn at, then scaled up to the real
-# screen — keeps the field identical for every player regardless of monitor.
-# All clients in a room must use the same preset, or coordinates mean
-# different things; the client warns if it sees a mismatched one.
+
+def load_env(path):
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+load_env(os.path.join(os.path.dirname(__file__), ".env"))
+SERVER = os.getenv("PLATFORMER_SERVER", "ws://127.0.0.1:8000").rstrip("/")
+
+# Virtual resolution presets (must match across all clients in a room)
 FIELDS = {
+    "180p": (320, 180),
+    "270p": (480, 270),
+    "360p": (640, 360),
+    "540p": (960, 540),
+    "720p": (1280, 720),
     "fhd": (1920, 1080),
 }
-FIELD = "fhd"
+# FIELD = "180p"
+# FIELD = "270p"
+# FIELD = "360p"
+# FIELD = "540p"
+FIELD = "720p"
+# FIELD = "fhd"
 VIRTUAL_W, VIRTUAL_H = FIELDS[FIELD]
 
-TILE = 16                    # tile size; everything else is derived from it
-PLAYER_W, PLAYER_H = 24, 32  # 1.5 tiles wide, 2 tiles tall
-GROUND_H = 2 * TILE          # ground thickness at the bottom of the arena
+TILE = 16
+PLAYER_W, PLAYER_H = 24, 32
+GROUND_H = 2 * TILE
 
-# Tuned for a 480x270 field and scaled with VIRTUAL_H, so jump height and
-# platform reach stay proportional at any field size.
-PHYS = VIRTUAL_H / 270
-SPEED = 2.0 * PHYS
-GRAVITY = 0.45 * PHYS
-JUMP = -7.0 * PHYS
+# Base physics tuned for 270p, scaled by actual window height
+BASE_SPEED = 2.0
+BASE_GRAVITY = 0.45
+BASE_JUMP = -7.0
 FPS = 60
 
 DIRT_COLOR = (150, 110, 70)
 GRASS_COLOR = (90, 170, 80)
 
-# Background thread fills this; the game loop drains it once per frame.
+# Messages received by the background thread, drained each frame
 incoming = []
 
 
-# Reads server messages on a background thread so blocking IO doesn't freeze the game.
 def receive_loop(ws):
     try:
         for raw in ws:
@@ -55,16 +79,14 @@ def receive_loop(ws):
     incoming.append({"type": "disconnected"})
 
 
-# Starting x by client id, spread across the arena so players don't stack.
+# Spread spawn positions across the arena by client_id
 def spawn_x(client_id):
     slots = 6
     index = sum(client_id.encode()) % slots
     return float(round(VIRTUAL_W / (slots + 1) * (index + 1) - PLAYER_W / 2))
 
 
-# Arena: ground plus one jumpable platform in the center.
-# Positions are fractions of the field size, so the layout looks the same at any preset.
-# f means fraction of the field size (0.0 to 1.0) 
+# Ground + center platform (positions as fractions of field size)
 def build_platforms():
     ground = pygame.Rect(0, VIRTUAL_H - GROUND_H, VIRTUAL_W, GROUND_H)
 
@@ -110,15 +132,23 @@ def desktop_size():
         return info.current_w, info.current_h
 
 
+WINDOW_SCALE = 2
+
+
 def make_screen(fullscreen):
     desk_w, desk_h = desktop_size()
 
     if fullscreen:
         return pygame.display.set_mode((desk_w, desk_h))
 
-    width = min(VIRTUAL_W * 2, int(desk_w * 0.9))
-    height = min(VIRTUAL_H * 2, int(desk_h * 0.9))
+    width = min(int(VIRTUAL_W * WINDOW_SCALE), int(desk_w * 0.9))
+    height = min(int(VIRTUAL_H * WINDOW_SCALE), int(desk_h * 0.9))
     return pygame.display.set_mode((width, height))
+
+
+def physics_for(screen):
+    scale = screen.get_height() / 270
+    return BASE_SPEED * scale, BASE_GRAVITY * scale, BASE_JUMP * scale
 
 
 def main_online():
@@ -132,7 +162,7 @@ def main_online():
     ws = connect(f"{SERVER}/ws/{room_id}?client_id={client_id}")
     threading.Thread(target=receive_loop, args=(ws,), daemon=True).start()
 
-    # Tell others our field preset so a mismatch can be detected.
+    # Send field preset to detect mismatches
     def announce_field():
         try:
             ws.send(json.dumps({"type": "hello", "field": FIELD}))
@@ -142,8 +172,10 @@ def main_online():
     announce_field()
 
     pygame.init()
-    fullscreen = True
+    fullscreen = False
     screen = make_screen(fullscreen)
+    speed, gravity, jump = physics_for(screen)
+    pygame.display.set_caption(f"platformer — {client_id}")
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
     # convert() needs a display mode set, so this loads after make_screen().
     background = load_background()
@@ -154,14 +186,18 @@ def main_online():
     clock = pygame.time.Clock()
 
     platforms = build_platforms()
+    tileset_path = os.path.join(
+        os.path.dirname(__file__), "assets", "tilesets", "jungle_tileset_16x16.png"
+    )
+    ground_visual = Ground(platforms[0], tileset_path, TILE)
 
-    # Position as floats: Rect only holds ints and would drop sub-pixel gravity.
+    # Float coordinates to preserve sub-pixel gravity
     x = spawn_x(client_id)
     y = float(VIRTUAL_H - GROUND_H - PLAYER_H)
     vy = 0.0
     on_ground = True
 
-    others = {}   # client_id -> {"x", "y", "character"}
+    others = {}  # client_id -> {"x", "y", "state"}
     last_sent_snapshot = None
     running = True
     state = "idle"
@@ -181,8 +217,9 @@ def main_online():
                 elif event.key == pygame.K_f:
                     fullscreen = not fullscreen
                     screen = make_screen(fullscreen)
+                    speed, gravity, jump = physics_for(screen)
                 elif event.key == pygame.K_SPACE and on_ground:
-                    vy = JUMP
+                    vy = jump
                     on_ground = False
                 elif event.key == pygame.K_h:
                     action_state = "hit"
@@ -191,14 +228,13 @@ def main_online():
                 action_state = "attack"
                 action_remaining = local_character.animation_duration("attack")
 
-        # 2. Move and collide with platforms. X then Y separately, otherwise
-        # we can't tell which side we hit from.
+        # Physics & collisions (resolve X and Y separately)
         keys = pygame.key.get_pressed()
         dx = 0.0
         if keys[pygame.K_a]:
-            dx -= SPEED
+            dx -= speed
         if keys[pygame.K_d]:
-            dx += SPEED
+            dx += speed
 
         if dx < 0:
             local_character.facing = "left"
@@ -213,7 +249,7 @@ def main_online():
                 elif dx < 0:
                     x = float(platform.right)
 
-        vy += GRAVITY
+        vy += gravity
         y += vy
         on_ground = False
         for platform in platforms:
@@ -235,7 +271,7 @@ def main_online():
         local_character.set_state(state)
         local_character.update(dt)
 
-        # 3. Drain server messages: update state only, drawing happens below.
+        # Incoming messages
         while incoming:
             msg = incoming.pop(0)
             kind = msg.get("type")
@@ -261,7 +297,7 @@ def main_online():
                 other["character"].set_state(msg.get("state", "idle"))
                 other["character"].facing = msg.get("facing", "right")
             elif kind == "player_joined":
-                # newcomer hasn't seen us yet — force a resend
+                # Resend state for the new player
                 last_sent_snapshot = None
                 announce_field()
             elif kind == "player_left":
@@ -270,11 +306,10 @@ def main_online():
         # 4. Draw: background, platforms, other players, self
         world.blit(background, (0, 0))
 
-        # Draw all platforms first so players appear on top
-        for platform in platforms:
+        ground_visual.draw(world)
+        for platform in platforms[1:]:
             draw_platform(world, platform)
 
-        # Draw other players next so they appear above platforms but below the local player
         for other in others.values():
             other["character"].update(dt)
             draw_player(world, other["x"], other["y"], other["character"])
@@ -294,14 +329,18 @@ def main_online():
         )
         if current_snapshot != last_sent_snapshot:
             try:
-                ws.send(json.dumps({
-                    "type": "move",
-                    "x": current_snapshot[0],
-                    "y": current_snapshot[1],
-                    "state": state,
-                    "facing": local_character.facing,
-                    "character": character_id,
-                }))
+                ws.send(
+                    json.dumps(
+                        {
+                            "type": "move",
+                            "x": current_snapshot[0],
+                            "y": current_snapshot[1],
+                            "state": state,
+                            "facing": local_character.facing,
+                            "character": character_id,
+                        }
+                    )
+                )
             except Exception:
                 pass
             last_sent_snapshot = current_snapshot
