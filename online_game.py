@@ -1,4 +1,4 @@
-# Run: python test_online_game.py <client_id> [room_id]
+# Run: python online_game.py <client_id> [room_id] [pink|owlet|dude]
 
 import json
 import sys
@@ -7,6 +7,7 @@ import threading
 import pygame
 from websockets.sync.client import connect
 
+from characters import CHARACTER_TYPES, create_character
 from screen_presenter import present
 
 SERVER = "ws://127.0.0.1:8000"
@@ -36,8 +37,6 @@ FPS = 60
 SKY_COLOR = (110, 180, 230)
 DIRT_COLOR = (150, 110, 70)
 GRASS_COLOR = (90, 170, 80)
-PLAYER_COLOR = (230, 190, 60)  
-OTHER_PLAYER_COLOR = (90, 160, 230)
 
 # Background thread fills this; the game loop drains it once per frame.
 incoming = []
@@ -85,8 +84,11 @@ def player_rect(x, y):
     return pygame.Rect(int(x), int(y), PLAYER_W, PLAYER_H)
 
 
-def draw_player(surface, x, y, color):
-    pygame.draw.rect(surface, color, player_rect(x, y))
+def draw_player(surface, x, y, character):
+    frame = character.current_frame()
+    draw_x = int(x + (PLAYER_W - frame.get_width()) / 2)
+    draw_y = int(y + PLAYER_H - frame.get_height())
+    surface.blit(frame, (draw_x, draw_y))
 
 
 def desktop_size():
@@ -111,6 +113,10 @@ def make_screen(fullscreen):
 def main_online():
     client_id = sys.argv[1] if len(sys.argv) > 1 else input("client_id: ").strip()
     room_id = sys.argv[2] if len(sys.argv) > 2 else "room1"
+    character_id = sys.argv[3] if len(sys.argv) > 3 else "pink"
+    if character_id not in CHARACTER_TYPES:
+        choices = ", ".join(sorted(CHARACTER_TYPES))
+        raise SystemExit(f"Unknown character '{character_id}'. Choose: {choices}")
 
     ws = connect(f"{SERVER}/ws/{room_id}?client_id={client_id}")
     threading.Thread(target=receive_loop, args=(ws,), daemon=True).start()
@@ -127,8 +133,11 @@ def main_online():
     pygame.init()
     fullscreen = True
     screen = make_screen(fullscreen)
-    pygame.display.set_caption(f"platformer — {client_id}")
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
+    local_character = create_character(character_id)
+    pygame.display.set_caption(
+        f"platformer — {client_id} ({local_character.DISPLAY_NAME})"
+    )
     clock = pygame.time.Clock()
 
     platforms = build_platforms()
@@ -139,12 +148,16 @@ def main_online():
     vy = 0.0
     on_ground = True
 
-    others = {}   # client_id -> {"x", "y", "state"}
+    others = {}   # client_id -> {"x", "y", "character"}
     last_sent_snapshot = None
     running = True
     state = "idle"
+    action_state = None
+    action_remaining = 0.0
 
     while running:
+        dt = clock.tick(FPS) / 1000.0
+
         # 1. Input
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -158,6 +171,12 @@ def main_online():
                 elif event.key == pygame.K_SPACE and on_ground:
                     vy = JUMP
                     on_ground = False
+                elif event.key == pygame.K_h:
+                    action_state = "hit"
+                    action_remaining = local_character.animation_duration("hit")
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                action_state = "attack"
+                action_remaining = local_character.animation_duration("attack")
 
         # 2. Move and collide with platforms. X then Y separately, otherwise
         # we can't tell which side we hit from.
@@ -167,6 +186,11 @@ def main_online():
             dx -= SPEED
         if keys[pygame.K_d]:
             dx += SPEED
+
+        if dx < 0:
+            local_character.facing = "left"
+        elif dx > 0:
+            local_character.facing = "right"
 
         x = max(0.0, min(x + dx, VIRTUAL_W - PLAYER_W))
         for platform in platforms:
@@ -189,7 +213,14 @@ def main_online():
                 y = float(platform.bottom)
             vy = 0.0
 
-        state = "air" if not on_ground else ("run" if dx else "idle")
+        movement_state = "air" if not on_ground else ("run" if dx else "idle")
+        if action_remaining > 0.0:
+            action_remaining = max(0.0, action_remaining - dt)
+            if action_remaining == 0.0:
+                action_state = None
+        state = action_state or movement_state
+        local_character.set_state(state)
+        local_character.update(dt)
 
         # 3. Drain server messages: update state only, drawing happens below.
         while incoming:
@@ -198,12 +229,24 @@ def main_online():
             who = msg.get("client_id", "?")
 
             if kind == "move":
-                # an unknown id's first move message creates its entry
-                others[who] = {
-                    "x": msg["x"],
-                    "y": msg["y"],
-                    "state": msg.get("state", "idle"),
-                }
+                if who not in others:
+                    other_character_id = msg.get("character", "pink")
+                    if other_character_id not in CHARACTER_TYPES:
+                        print(
+                            f"Ignoring {who}: unsupported character "
+                            f"'{other_character_id}'"
+                        )
+                        continue
+                    others[who] = {
+                        "x": msg["x"],
+                        "y": msg["y"],
+                        "character": create_character(other_character_id),
+                    }
+                other = others[who]
+                other["x"] = msg["x"]
+                other["y"] = msg["y"]
+                other["character"].set_state(msg.get("state", "idle"))
+                other["character"].facing = msg.get("facing", "right")
             elif kind == "player_joined":
                 # newcomer hasn't seen us yet — force a resend
                 last_sent_snapshot = None
@@ -220,15 +263,22 @@ def main_online():
 
         # Draw other players next so they appear above platforms but below the local player
         for other in others.values():
-            draw_player(world, other["x"], other["y"], OTHER_PLAYER_COLOR)
+            other["character"].update(dt)
+            draw_player(world, other["x"], other["y"], other["character"])
 
-        draw_player(world, x, y, PLAYER_COLOR)
+        draw_player(world, x, y, local_character)
 
         present(screen, world)
 
         # 5. Send our state only when it changed, else we'd flood the server
         # at 60 packets/sec; state is needed so others animate correctly.
-        current_snapshot = (round(x), round(y), state)
+        current_snapshot = (
+            round(x),
+            round(y),
+            state,
+            local_character.facing,
+            character_id,
+        )
         if current_snapshot != last_sent_snapshot:
             try:
                 ws.send(json.dumps({
@@ -236,12 +286,12 @@ def main_online():
                     "x": current_snapshot[0],
                     "y": current_snapshot[1],
                     "state": state,
+                    "facing": local_character.facing,
+                    "character": character_id,
                 }))
             except Exception:
                 pass
             last_sent_snapshot = current_snapshot
-
-        clock.tick(FPS)
 
     pygame.quit()
     ws.close()
