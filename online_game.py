@@ -1,14 +1,18 @@
 # Run: python online_game.py <client_id> [room_id] [pink|owlet|dude]
 
 import json
+import random
 import sys
 import threading
+from pathlib import Path
 
 import pygame
 from websockets.sync.client import connect
 
 from characters import CHARACTER_TYPES, create_character
 from screen_presenter import present
+
+BACKGROUNDS_DIR = Path(__file__).resolve().parent / "assets" / "characters" / "backgrounds"
 
 SERVER = "ws://127.0.0.1:8000"
 
@@ -34,7 +38,6 @@ GRAVITY = 0.45 * PHYS
 JUMP = -7.0 * PHYS
 FPS = 60
 
-SKY_COLOR = (110, 180, 230)
 DIRT_COLOR = (150, 110, 70)
 GRASS_COLOR = (90, 170, 80)
 
@@ -72,6 +75,14 @@ def build_platforms():
     middle = pygame.Rect(left, top, width, TILE)
 
     return [ground, middle]
+
+
+# Picks a random background out of assets/characters/backgrounds and
+# stretches it to fill the virtual field.
+def load_background():
+    path = random.choice(sorted(BACKGROUNDS_DIR.glob("*.png")))
+    image = pygame.image.load(str(path)).convert()
+    return pygame.transform.scale(image, (VIRTUAL_W, VIRTUAL_H))
 
 
 # Ground block with a grass strip on top.
@@ -134,6 +145,8 @@ def main_online():
     fullscreen = True
     screen = make_screen(fullscreen)
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
+    # convert() needs a display mode set, so this loads after make_screen().
+    background = load_background()
     local_character = create_character(character_id)
     pygame.display.set_caption(
         f"platformer — {client_id} ({local_character.DISPLAY_NAME})"
@@ -254,8 +267,8 @@ def main_online():
             elif kind == "player_left":
                 others.pop(who, None)
 
-        # 4. Draw: sky, platforms, other players, self
-        world.fill(SKY_COLOR)
+        # 4. Draw: background, platforms, other players, self
+        world.blit(background, (0, 0))
 
         # Draw all platforms first so players appear on top
         for platform in platforms:
