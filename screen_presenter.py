@@ -3,16 +3,9 @@
 import pygame
 
 
-# Picks an image size that fits the monitor, plus a label for debugging.
-# Uses an integer multiple while the virtual field fits the screen, else
-# pixels would blur; shrinks fractionally if the field is bigger than screen.
+# Picks the largest size that fits the window while keeping aspect ratio.
 def fit_to_screen(screen, virtual_w, virtual_h):
     screen_w, screen_h = screen.get_size()
-
-    if screen_w >= virtual_w and screen_h >= virtual_h:
-        scale = min(screen_w // virtual_w, screen_h // virtual_h)
-        return virtual_w * scale, virtual_h * scale, f"x{scale}"
-
     factor = min(screen_w / virtual_w, screen_h / virtual_h)
     return int(virtual_w * factor), int(virtual_h * factor), f"x{factor:.2f}"
 
