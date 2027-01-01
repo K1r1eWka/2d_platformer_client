@@ -1,0 +1,66 @@
+# Central configuration: environment variables, field presets, and physics constants.
+
+import os
+from pathlib import Path
+
+
+# ============================================================================
+# Paths & environment
+# ============================================================================
+
+ROOT_DIR = Path(__file__).resolve().parent
+BACKGROUNDS_DIR = ROOT_DIR / "assets" / "characters" / "backgrounds"
+TILESET_PATH = str(ROOT_DIR / "assets" / "tilesets" / "jungle_tileset_16x16.png")
+
+
+# ----------------------------------------------------------------------------
+# Read simple KEY=VALUE lines from a .env file and store them in os.environ.
+# Variables already set in the terminal are kept and not overwritten.
+# ----------------------------------------------------------------------------
+def load_env(path):
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+load_env(ROOT_DIR / ".env")
+SERVER = os.getenv("PLATFORMER_SERVER", "ws://127.0.0.1:8000").rstrip("/")
+
+
+# ============================================================================
+# Virtual world resolution & gameplay constants
+# ============================================================================
+
+# Virtual resolution presets (must match across all clients in a room)
+FIELDS = {
+    "180p": (320, 180),
+    "270p": (480, 270),
+    "360p": (640, 360),
+    "540p": (960, 540),
+    "720p": (1280, 720),
+    "fhd": (1920, 1080),
+}
+# FIELD = "180p"
+# FIELD = "270p"
+# FIELD = "360p"
+# FIELD = "540p"
+# FIELD = "720p"
+FIELD = "fhd"
+VIRTUAL_W, VIRTUAL_H = FIELDS[FIELD]
+
+TILE = 16
+PLAYER_W, PLAYER_H = 24, 32
+GROUND_H = 2 * TILE
+
+# Base physics values tuned for 270p; later scaled to the real window height
+BASE_SPEED = 2.0
+BASE_GRAVITY = 0.45
+BASE_JUMP = -7.0
+FPS = 60
+WINDOW_SCALE = 2
