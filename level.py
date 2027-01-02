@@ -1,9 +1,10 @@
-# Level layout, background loader, spawn positions, and platform visuals.
+# Level layout, background loader, spawn positions, clouds, and platform visuals.
 
 import random
 
 import pygame
 
+from clouds import Cloud
 from config import (
     BACKGROUNDS_DIR,
     GROUND_H,
@@ -40,6 +41,15 @@ def spawn_points(platforms):
 
 
 # ----------------------------------------------------------------------------
+# Where players appear when everyone is upside down: under any platform or
+# cloud, but not under the ground.
+# ----------------------------------------------------------------------------
+def hanging_points(solids):
+    _ground, *hanging = solids
+    return [(solid.centerx - PLAYER_W // 2, solid.bottom) for solid in hanging]
+
+
+# ----------------------------------------------------------------------------
 # Build the level collision rectangles: full-width ground plus floating ledges.
 # Positions and widths are given as fractions of the world size and snapped to
 # the TILE grid so platform textures line up cleanly.
@@ -66,6 +76,20 @@ def build_platforms():
         for spec in specs
     ]
     return [ground, *floating]
+
+
+# ----------------------------------------------------------------------------
+# The big clouds catch those who fall up. The small ones can also be reached
+# by a jump from the platforms.
+# ----------------------------------------------------------------------------
+def build_clouds():
+    return [
+        Cloud("medium", scale=0.75, center_x=0.155, bottom=0.125),
+        Cloud("large", scale=0.75, center_x=0.47, bottom=0.125),
+        Cloud("large", scale=0.75, center_x=0.81, bottom=0.125),
+        Cloud("small", scale=0.5, center_x=0.65, bottom=0.35),
+        Cloud("small", scale=0.5, center_x=0.31, bottom=0.485),
+    ]
 
 
 # ----------------------------------------------------------------------------
