@@ -1,3 +1,5 @@
+import random
+
 from characters.dude_monster import DudeMonster
 from characters.owlet_monster import OwletMonster
 from characters.pink_monster import PinkMonster
@@ -17,3 +19,8 @@ def create_character(character_id):
             f"Unknown character '{character_id}'. Choose: {choices}"
         ) from None
     return character_type()
+
+
+def random_free_character(taken):
+    free = CHARACTER_TYPES.keys() - taken
+    return random.choice(list(free))

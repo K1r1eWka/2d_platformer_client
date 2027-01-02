@@ -58,9 +58,28 @@ TILE = 16
 PLAYER_W, PLAYER_H = 24, 32
 GROUND_H = 2 * TILE
 
+# Players in one room; each of them has their own character and their own place
+# in spawn_points() of level.py
+MAX_PLAYERS = 3
+
 # Base physics values tuned for 270p; later scaled to the real window height
 BASE_SPEED = 2.0
 BASE_GRAVITY = 0.45
 BASE_JUMP = -7.0
 FPS = 60
 WINDOW_SCALE = 2
+
+
+# ============================================================================
+# Interface: font size and colors that match the jungle tileset
+# ============================================================================
+
+NICKNAME_FONT_SIZE = 22
+
+GRASS = (128, 216, 24)
+DARK_GRASS = (16, 120, 40)
+LIGHT_DIRT = (96, 72, 48)
+DIRT = (56, 40, 24)
+DARK_DIRT = (32, 16, 8)
+CREAM = (255, 244, 214)
+RED = (255, 120, 100)

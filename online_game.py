@@ -1,4 +1,4 @@
-# Run: python online_game.py <client_id> [room_id] [pink|owlet|dude]
+# Run: python online_game.py <client_id> [room_id]
 
 import sys
 
@@ -8,7 +8,7 @@ from characters import CHARACTER_TYPES
 from config import (
     FIELD,
     FPS,
-    GROUND_H,
+    NICKNAME_FONT_SIZE,
     PLAYER_H,
     PLAYER_W,
     SERVER,
@@ -17,29 +17,39 @@ from config import (
 )
 from cursor import GameCursor
 from debug_overlay import DebugOverlay
-from level import build_level_visuals, build_platforms, load_background, spawn_x
+from level import (
+    build_level_visuals,
+    build_platforms,
+    load_background,
+    spawn_points,
+)
 from network import NetworkClient
 from player import Player
-from screen_presenter import fit_to_screen, make_screen, physics_for, present
+from screen_presenter import (
+    fit_to_screen,
+    make_screen,
+    physics_for,
+    present,
+    world_to_screen,
+)
+from text import draw_outlined_text
 
 
 # ----------------------------------------------------------------------------
-# Read launch arguments, connect to the server, set up the window, player,
-# level, cursor, and debug overlay, then run the main game loop.
+# Console launch: read the arguments, connect to the server, start the game.
 # ----------------------------------------------------------------------------
 def main_online():
-    # Read player name, room name, and character choice from command-line args
     client_id = sys.argv[1] if len(sys.argv) > 1 else input("client_id: ").strip()
     room_id = sys.argv[2] if len(sys.argv) > 2 else "room1"
-    character_id = sys.argv[3] if len(sys.argv) > 3 else "pink"
-    if character_id not in CHARACTER_TYPES:
-        choices = ", ".join(sorted(CHARACTER_TYPES))
-        raise SystemExit(f"Unknown character '{character_id}'. Choose: {choices}")
+    run_game(NetworkClient(SERVER, room_id, client_id))
 
-    # Connect to the server and announce our FIELD preset
-    net = NetworkClient(SERVER, room_id, client_id)
+
+# ----------------------------------------------------------------------------
+# Set up the window, player, level, cursor, and debug overlay for an open
+# server connection, then run the main game loop until the player quits.
+# ----------------------------------------------------------------------------
+def run_game(net):
     debug = DebugOverlay(enabled=True, show_hitboxes=False)
-    net.announce_field(FIELD, debug=debug)
 
     # Initialize Pygame, create the window, virtual world canvas, and cursor
     pygame.init()
@@ -48,22 +58,24 @@ def main_online():
     cursor = GameCursor()
     speed, gravity, jump = physics_for(screen)
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
+    nickname_font = pygame.font.Font(None, NICKNAME_FONT_SIZE)
     clock = pygame.time.Clock()
 
     # Load background (after make_screen so .convert() works), level, and player
     background = load_background()
     platforms = build_platforms()
     platform_visuals = build_level_visuals(platforms)
+    x, y = spawn_points(platforms)[net.place]
     player = Player(
-        client_id=client_id,
-        character_id=character_id,
-        x=spawn_x(client_id),
-        y=float(VIRTUAL_H - GROUND_H - PLAYER_H),
+        client_id=net.client_id,
+        character_id=net.character_id,
+        x=x,
+        y=y,
         width=PLAYER_W,
         height=PLAYER_H,
     )
     pygame.display.set_caption(
-        f"platformer — {client_id} ({player.character.DISPLAY_NAME})"
+        f"platformer — {net.client_id} ({player.character.DISPLAY_NAME})"
     )
 
     # Other players currently in the room: client_id -> Player
@@ -145,7 +157,6 @@ def main_online():
             elif kind == "player_joined":
                 # Force resending our current state so the newcomer sees us
                 net.reset_snapshot()
-                net.announce_field(FIELD, debug=debug)
             elif kind == "player_left":
                 others.pop(who, None)
 
@@ -174,7 +185,7 @@ def main_online():
         )
 
         # Collect stats for the debug panel (only when F3 overlay is visible),
-        # then scale the world to the window and draw the panel + '+' cursor on top
+        # then scale the world to the window and draw the overlays on top
         debug_data = None
         if debug.enabled:
             win_w, win_h = screen.get_size()
@@ -188,9 +199,9 @@ def main_online():
                 "scale": scale_label,
                 "fullscreen": fullscreen,
                 "players": len(others) + 1,
-                "client_id": client_id,
-                "room_id": room_id,
-                "character": character_id,
+                "client_id": net.client_id,
+                "room_id": net.room_id,
+                "character": net.character_id,
                 "server": SERVER,
                 "remote_addr": net.remote_addr,
                 "connected": net.connected,
@@ -209,6 +220,7 @@ def main_online():
             }
 
         def draw_overlays(surf):
+            draw_nicknames(surf, world, nickname_font, [*others.values(), player])
             if debug_data is not None:
                 debug.draw(surf, debug_data)
             cursor.draw(surf)
@@ -222,6 +234,16 @@ def main_online():
     cursor.restore()
     pygame.quit()
     net.close()
+
+
+# ----------------------------------------------------------------------------
+# Write nicknames above the characters. They are drawn on the screen, not in
+# the world, because scaling the world would break the letters.
+# ----------------------------------------------------------------------------
+def draw_nicknames(screen, world, font, players):
+    for player in players:
+        above_head = world_to_screen(screen, world, player.sprite_rect.midtop)
+        draw_outlined_text(screen, font, player.client_id, midbottom=above_head)
 
 
 if __name__ == "__main__":
