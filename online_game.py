@@ -1,13 +1,17 @@
 # Run: python online_game.py <client_id> [room_id]
 
+import random
 import sys
 
 import pygame
 
 from characters import CHARACTER_TYPES
 from config import (
+    ATTACK_DAMAGE,
     FIELD,
     FPS,
+    MAX_HP,
+    MAX_LIVES,
     NICKNAME_FONT_SIZE,
     PLAYER_H,
     PLAYER_W,
@@ -41,7 +45,13 @@ from text import draw_outlined_text
 def main_online():
     client_id = sys.argv[1] if len(sys.argv) > 1 else input("client_id: ").strip()
     room_id = sys.argv[2] if len(sys.argv) > 2 else "room1"
-    run_game(NetworkClient(SERVER, room_id, client_id))
+    connection = NetworkClient(SERVER, room_id, client_id)
+    while run_game(connection):
+        from menu import run_menu
+
+        connection = run_menu()
+        if not connection:
+            return
 
 
 # ----------------------------------------------------------------------------
@@ -49,7 +59,7 @@ def main_online():
 # server connection, then run the main game loop until the player quits.
 # ----------------------------------------------------------------------------
 def run_game(net):
-    debug = DebugOverlay(enabled=True, show_hitboxes=False)
+    debug = DebugOverlay(enabled=True, show_hitboxes=False, pos=(12, 68))
 
     # Initialize Pygame, create the window, virtual world canvas, and cursor
     pygame.init()
@@ -59,6 +69,9 @@ def run_game(net):
     speed, gravity, jump = physics_for(screen)
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
     nickname_font = pygame.font.Font(None, NICKNAME_FONT_SIZE)
+    hud_font = pygame.font.Font(None, 20)
+    game_over_title_font = pygame.font.Font(None, 72)
+    game_over_button_font = pygame.font.Font(None, 30)
     clock = pygame.time.Clock()
 
     # Load background (after make_screen so .convert() works), level, and player
@@ -81,6 +94,8 @@ def run_game(net):
     # Other players currently in the room: client_id -> Player
     others = {}
     running = True
+    return_to_menu = False
+    attack_pressed = False
 
     # ========================================================================
     # Main game loop (runs once every frame until the player closes the game)
@@ -88,6 +103,7 @@ def run_game(net):
     while running:
         # Limit frame rate to FPS and compute seconds passed since last frame
         dt = clock.tick(FPS) / 1000.0
+        attack_pressed = False
 
         # Handle window events, hotkeys, jumping, hit animation, and mouse attack
         for event in pygame.event.get():
@@ -102,12 +118,23 @@ def run_game(net):
                     fullscreen = not fullscreen
                     screen = make_screen(fullscreen)
                     speed, gravity, jump = physics_for(screen)
+                elif player.game_over and event.key in (
+                    pygame.K_RETURN,
+                    pygame.K_KP_ENTER,
+                ):
+                    return_to_menu = True
+                    running = False
                 elif event.key == pygame.K_SPACE:
                     player.jump(jump)
                 elif event.key == pygame.K_h:
                     player.trigger_action("hit")
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                player.trigger_action("attack")
+                if player.game_over:
+                    if game_over_button_rect(screen).collidepoint(event.pos):
+                        return_to_menu = True
+                        running = False
+                else:
+                    attack_pressed = True
 
         # Read held movement keys (A/D), move player, resolve collisions,
         # turn toward the mouse cursor, and advance the character animation
@@ -123,6 +150,19 @@ def run_game(net):
         )
         player.update_physics(dx, gravity, platforms, VIRTUAL_W)
         player.update_facing(cursor_x)
+        if attack_pressed and player.trigger_action("attack"):
+            for target in others.values():
+                if (
+                    not target.knocked_out
+                    and not target.invulnerable
+                    and player.attack_rect.colliderect(target.rect)
+                    and net.send_damage(
+                        target.client_id,
+                        ATTACK_DAMAGE,
+                        debug=debug,
+                    )
+                ):
+                    target.take_damage(ATTACK_DAMAGE)
         player.update_animation(dt)
 
         # Process all network messages received since the last frame
@@ -151,9 +191,32 @@ def run_game(net):
                 other = others[who]
                 other.x = float(msg["x"])
                 other.y = float(msg["y"])
+                other.sync_remote_state(
+                    msg.get("hp", MAX_HP),
+                    msg.get("lives", other.lives),
+                    msg.get("invulnerability", 0.0),
+                )
                 other.state = msg.get("state", "idle")
                 other.character.set_state(other.state)
                 other.facing = msg.get("facing", "right")
+            elif kind == "damage":
+                target_id = msg.get("target_id")
+                damage = msg.get("damage")
+                if (
+                    not isinstance(target_id, str)
+                    or not isinstance(damage, int)
+                    or isinstance(damage, bool)
+                    or damage <= 0
+                ):
+                    continue
+                if target_id == player.client_id:
+                    damage_dealt = player.take_damage(damage)
+                    if damage_dealt and player.knocked_out and player.lose_life():
+                        spawn_x, spawn_y = random.choice(spawn_points(platforms))
+                        player.respawn(spawn_x, spawn_y)
+                    net.reset_snapshot()
+                elif target_id in others:
+                    others[target_id].take_damage(damage)
             elif kind == "player_joined":
                 # Force resending our current state so the newcomer sees us
                 net.reset_snapshot()
@@ -168,10 +231,12 @@ def run_game(net):
             platform_visual.draw(world)
 
         for other in others.values():
-            other.character.update(dt)
-            other.draw(world)
+            other.update_remote(dt)
+            if not other.knocked_out:
+                other.draw(world)
 
-        player.draw(world)
+        if not player.knocked_out:
+            player.draw(world)
 
         debug.draw_world_guides(
             world,
@@ -220,9 +285,23 @@ def run_game(net):
             }
 
         def draw_overlays(surf):
-            draw_nicknames(surf, world, nickname_font, [*others.values(), player])
+            visible_players = [
+                other for other in others.values() if not other.knocked_out
+            ]
+            if not player.knocked_out:
+                visible_players.append(player)
+            draw_nicknames(surf, world, nickname_font, visible_players)
+            draw_player_health_bars(surf, world, visible_players)
+            draw_main_health_bar(surf, player, hud_font)
+            draw_life_hearts(surf, player)
             if debug_data is not None:
                 debug.draw(surf, debug_data)
+            if player.game_over:
+                draw_game_over_overlay(
+                    surf,
+                    game_over_title_font,
+                    game_over_button_font,
+                )
             cursor.draw(surf)
 
         present(screen, world, overlay=draw_overlays)
@@ -234,6 +313,7 @@ def run_game(net):
     cursor.restore()
     pygame.quit()
     net.close()
+    return return_to_menu
 
 
 # ----------------------------------------------------------------------------
@@ -243,7 +323,105 @@ def run_game(net):
 def draw_nicknames(screen, world, font, players):
     for player in players:
         above_head = world_to_screen(screen, world, player.sprite_rect.midtop)
-        draw_outlined_text(screen, font, player.client_id, midbottom=above_head)
+        draw_outlined_text(
+            screen,
+            font,
+            player.client_id,
+            midbottom=(above_head[0], above_head[1] - 10),
+        )
+
+
+def draw_player_health_bars(screen, world, players):
+    for player in players:
+        center = world_to_screen(screen, world, player.sprite_rect.midtop)
+        heart_width = MAX_LIVES * 8 - 1
+        cluster_width = 44 + 3 + heart_width
+        left = round(center[0] - cluster_width / 2)
+        left = max(0, min(left, screen.get_width() - cluster_width))
+        rect = pygame.Rect(left, round(center[1] - 8), 44, 6)
+        draw_health_bar(screen, rect, player.hp, MAX_HP)
+        draw_player_life_hearts(screen, rect.right + 3, rect.y - 1, player.lives)
+
+
+def draw_player_life_hearts(screen, x, y, lives):
+    for index in range(MAX_LIVES):
+        heart_x = x + index * 8
+        color = (235, 55, 65) if index < lives else (75, 38, 42)
+        pygame.draw.circle(screen, color, (heart_x + 2, y + 2), 2)
+        pygame.draw.circle(screen, color, (heart_x + 5, y + 2), 2)
+        pygame.draw.polygon(
+            screen,
+            color,
+            [(heart_x, y + 2), (heart_x + 7, y + 2), (heart_x + 3, y + 7)],
+        )
+
+
+def draw_main_health_bar(screen, player, font):
+    panel = pygame.Rect(12, 12, 230, 46)
+    pygame.draw.rect(screen, (12, 16, 22), panel)
+    pygame.draw.rect(screen, (245, 245, 245), panel, 1)
+
+    label = font.render(f"HP: {player.hp}/{MAX_HP}", False, (245, 245, 245))
+    screen.blit(label, (panel.x + 8, panel.y + 4))
+
+    rect = pygame.Rect(panel.x + 8, panel.y + 26, panel.width - 16, 12)
+    draw_health_bar(screen, rect, player.hp, MAX_HP)
+
+
+def draw_life_hearts(screen, player):
+    start_x = 252
+    top = 23
+    for index in range(MAX_LIVES):
+        x = start_x + index * 29
+        color = (235, 55, 65) if index < player.lives else (75, 38, 42)
+        pygame.draw.circle(screen, color, (x + 7, top + 7), 7)
+        pygame.draw.circle(screen, color, (x + 16, top + 7), 7)
+        pygame.draw.polygon(
+            screen,
+            color,
+            [(x, top + 8), (x + 23, top + 8), (x + 11, top + 22)],
+        )
+
+
+def draw_health_bar(screen, rect, hp, max_hp):
+    ratio = max(0.0, min(hp / max_hp, 1.0))
+    inner = rect.inflate(-2, -2)
+    fill_width = round(inner.width * ratio)
+    fill_color = (90, 210, 100) if ratio > 0.3 else (230, 65, 65)
+
+    pygame.draw.rect(screen, (30, 30, 30), rect)
+    if fill_width:
+        fill = pygame.Rect(inner.x, inner.y, fill_width, inner.height)
+        pygame.draw.rect(screen, fill_color, fill)
+    pygame.draw.rect(screen, (245, 245, 245), rect, 1)
+
+
+def game_over_button_rect(screen):
+    width = min(360, screen.get_width() - 32)
+    button = pygame.Rect(0, 0, width, 56)
+    button.center = (screen.get_width() // 2, screen.get_height() // 2 + 54)
+    return button
+
+
+def draw_game_over_overlay(screen, title_font, button_font):
+    shade = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+    shade.fill((0, 0, 0, 190))
+    screen.blit(shade, (0, 0))
+
+    title = title_font.render("GAME OVER", False, (255, 255, 255))
+    title_rect = title.get_rect(
+        center=(screen.get_width() // 2, screen.get_height() // 2 - 30)
+    )
+    screen.blit(title, title_rect)
+
+    button = game_over_button_rect(screen)
+    hovered = button.collidepoint(pygame.mouse.get_pos())
+    button_color = (65, 145, 75) if hovered else (45, 105, 55)
+    pygame.draw.rect(screen, button_color, button)
+    pygame.draw.rect(screen, (245, 245, 245), button, 2)
+
+    label = button_font.render("RETURN TO MAIN MENU", False, (255, 255, 255))
+    screen.blit(label, label.get_rect(center=button.center))
 
 
 if __name__ == "__main__":

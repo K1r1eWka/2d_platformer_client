@@ -171,6 +171,16 @@ class NetworkClient:
         self._send_json(player.move_payload(), debug=debug)
         self._last_sent_snapshot = current_snapshot
 
+    def send_damage(self, target_id, damage, debug=None):
+        return self._send_json(
+            {
+                "type": "damage",
+                "target_id": target_id,
+                "damage": damage,
+            },
+            debug=debug,
+        )
+
     # ------------------------------------------------------------------------
     # Close the WebSocket connection cleanly when leaving the game.
     # ------------------------------------------------------------------------

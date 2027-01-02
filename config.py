@@ -61,6 +61,13 @@ GROUND_H = 2 * TILE
 # Players in one room; each of them has their own character and their own place
 # in spawn_points() of level.py
 MAX_PLAYERS = 3
+MAX_HP = 100
+MAX_LIVES = 3
+ATTACK_DAMAGE = 20
+ATTACK_RANGE = 32
+ATTACK_COOLDOWN = 0.45
+RESPAWN_INVULNERABILITY = 5.0
+INVULNERABILITY_AFTER_ACTION = 0.5
 
 # Base physics values tuned for 270p; later scaled to the real window height
 BASE_SPEED = 2.0
