@@ -47,9 +47,10 @@ TITLE_SIZE = 38
 
 
 def main():
-    connection = run_menu()
-    if connection:
-        run_game(connection)
+    while True:
+        connection = run_menu()
+        if not connection or not run_game(connection):
+            return
 
 
 # Returns the connection to the chosen room, or None if the menu was closed.

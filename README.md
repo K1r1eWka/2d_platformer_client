@@ -46,3 +46,10 @@ Game:
 - `F3` — toggle debug panel
 - `F4` — toggle hitboxes
 - `Esc` — quit
+
+Each player starts with 100 HP and 3 lives. A successful melee hit deals
+20 damage. Losing all HP consumes one life; if lives remain, the character
+respawns at a random safe spawn point with full HP and 5 seconds of
+invulnerability. Moving, jumping, or attacking shortens that protection to
+0.5 seconds. At 0 lives the character disappears and a dark `GAME OVER` screen
+is shown. Click `RETURN TO MAIN MENU` or press `Enter` to return to the menu.
