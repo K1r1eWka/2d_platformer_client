@@ -12,12 +12,30 @@ pip install -r requirements.txt
 ## Run
 
 ```bash
-python online_game.py <client_id> [room_id] [pink|owlet|dude]
+python menu.py
+```
+
+Type a nickname and a room name (up to 13 letters, digits, `_` or `-`), then press `Enter` or `Play`.
+
+A room holds up to 3 players: the first one starts on the left, the second one on the right, the third one on the big platform in the center. Everyone in a room gets a different random character.
+
+To skip the menu, pass the same things from the console:
+
+```bash
+python online_game.py <client_id> [room_id]
 ```
 
 Copy `.env.example` to `.env` if you want to set a custom server address (defaults to `ws://127.0.0.1:8000`).
 
 ## Controls
+
+Menu:
+
+- `Tab` or mouse — switch field
+- `Enter` — next empty field, or play
+- `Esc` — quit
+
+Game:
 
 - `A` / `D` — move
 - `Space` — jump

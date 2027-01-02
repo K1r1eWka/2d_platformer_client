@@ -7,6 +7,7 @@ import pygame
 from config import (
     BACKGROUNDS_DIR,
     GROUND_H,
+    PLAYER_H,
     PLAYER_W,
     TILE,
     TILESET_PATH,
@@ -15,15 +16,26 @@ from config import (
 )
 from platforms import build_platforms_visuals, make_platform_rect
 
+# How far from the sides of the world the first two players appear
+SPAWN_MARGIN = VIRTUAL_W // 7
+
 
 # ----------------------------------------------------------------------------
-# Pick a starting X coordinate on the arena based on client_id.
-# Spreads players across 6 slots so they do not spawn on top of each other.
+# Where players appear, in the order they take places: on the left, on the
+# right, and in the middle of the biggest platform.
 # ----------------------------------------------------------------------------
-def spawn_x(client_id):
-    slots = 6
-    index = sum(client_id.encode()) % slots
-    return float(round(VIRTUAL_W / (slots + 1) * (index + 1) - PLAYER_W / 2))
+def spawn_points(platforms):
+    ground, *floating = platforms
+    biggest = max(floating, key=lambda platform: platform.width)
+    places = [
+        (SPAWN_MARGIN, ground),
+        (VIRTUAL_W - SPAWN_MARGIN, ground),
+        (biggest.centerx, biggest),
+    ]
+    return [
+        (center_x - PLAYER_W // 2, platform.top - PLAYER_H)
+        for center_x, platform in places
+    ]
 
 
 # ----------------------------------------------------------------------------

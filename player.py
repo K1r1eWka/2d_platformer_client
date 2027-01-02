@@ -111,11 +111,14 @@ class Player:
         self.character.set_state(self.state)
         self.character.update(dt)
 
-    def draw(self, surface: pygame.Surface) -> None:
+    # The sprite is bigger than the hitbox: same feet, same middle.
+    @property
+    def sprite_rect(self) -> pygame.Rect:
         frame = self.character.current_frame()
-        draw_x = int(self.x + (self.width - frame.get_width()) / 2)
-        draw_y = int(self.y + self.height - frame.get_height())
-        surface.blit(frame, (draw_x, draw_y))
+        return frame.get_rect(midbottom=self.rect.midbottom)
+
+    def draw(self, surface: pygame.Surface) -> None:
+        surface.blit(self.character.current_frame(), self.sprite_rect)
 
     def snapshot(self) -> tuple[int, int, str, str, str]:
         return (

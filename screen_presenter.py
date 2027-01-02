@@ -58,19 +58,37 @@ def fit_to_screen(screen, virtual_w, virtual_h):
 
 
 # ----------------------------------------------------------------------------
+# Part of the screen covered by the world; the rest is black bars.
+# ----------------------------------------------------------------------------
+def world_area(screen, world):
+    screen_w, screen_h = screen.get_size()
+    width, height, _ = fit_to_screen(screen, *world.get_size())
+    return pygame.Rect(
+        (screen_w - width) // 2, (screen_h - height) // 2, width, height
+    )
+
+
+# ----------------------------------------------------------------------------
 # Convert a mouse position on the real screen into virtual world coordinates,
 # accounting for aspect-ratio scaling and centered black bars.
 # ----------------------------------------------------------------------------
 def screen_to_world(screen, world, pos):
-    screen_w, screen_h = screen.get_size()
+    area = world_area(screen, world)
     virtual_w, virtual_h = world.get_size()
-    width, height, _ = fit_to_screen(screen, virtual_w, virtual_h)
-    offset_x = (screen_w - width) // 2
-    offset_y = (screen_h - height) // 2
-
-    wx = (pos[0] - offset_x) * virtual_w / width
-    wy = (pos[1] - offset_y) * virtual_h / height
+    wx = (pos[0] - area.x) * virtual_w / area.width
+    wy = (pos[1] - area.y) * virtual_h / area.height
     return wx, wy
+
+
+# ----------------------------------------------------------------------------
+# The opposite of screen_to_world.
+# ----------------------------------------------------------------------------
+def world_to_screen(screen, world, pos):
+    area = world_area(screen, world)
+    virtual_w, virtual_h = world.get_size()
+    sx = pos[0] * area.width / virtual_w + area.x
+    sy = pos[1] * area.height / virtual_h + area.y
+    return sx, sy
 
 
 # ----------------------------------------------------------------------------
@@ -78,15 +96,9 @@ def screen_to_world(screen, world, pos):
 # screen-space overlay (debug panel, cursor), and flip the display buffer.
 # ----------------------------------------------------------------------------
 def present(screen, world, overlay=None):
-    screen_w, screen_h = screen.get_size()
-    virtual_w, virtual_h = world.get_size()
-    width, height, _ = fit_to_screen(screen, virtual_w, virtual_h)
-
+    area = world_area(screen, world)
     screen.fill((0, 0, 0))
-    screen.blit(
-        pygame.transform.scale(world, (width, height)),
-        ((screen_w - width) // 2, (screen_h - height) // 2),
-    )
+    screen.blit(pygame.transform.scale(world, area.size), area)
     if overlay is not None:
         overlay(screen)
     pygame.display.flip()

@@ -1,42 +1,110 @@
-# WebSocket client wrapper: background receiver thread and state sending.
+# WebSocket client wrapper: joining a room, background receiver, state sending.
 
 import json
 import threading
+import time
 
+from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
+from characters import random_free_character
+from config import FIELD, MAX_PLAYERS
 from debug_overlay import format_remote_address
+
+# No server at the address, or the server refused the connection
+CONNECT_ERRORS = (OSError, WebSocketException)
+
+# In seconds. The window does not respond while it waits for the server
+CONNECT_TIMEOUT = 3
+
+# In seconds. How long a newcomer waits for the players in the room to say hello
+HELLO_TIMEOUT = 1
+
+
+class RoomIsFull(Exception):
+    pass
 
 
 class NetworkClient:
     """Manages the WebSocket connection to the multiplayer server."""
 
     # ------------------------------------------------------------------------
-    # Open the WebSocket connection, capture remote IP:port, and start a
-    # background thread that listens for incoming messages from the server.
+    # Open the WebSocket connection, capture remote IP:port, choose a place and
+    # a character, and start a background thread that listens for messages.
     # ------------------------------------------------------------------------
     def __init__(self, server_url, room_id, client_id):
         self.server_url = server_url
         self.room_id = room_id
         self.client_id = client_id
 
-        self.ws = connect(f"{server_url}/ws/{room_id}?client_id={client_id}")
+        self.ws = connect(
+            f"{server_url}/ws/{room_id}?client_id={client_id}",
+            open_timeout=CONNECT_TIMEOUT,
+        )
         self.connected = True
         self.remote_addr = format_remote_address(self.ws)
         self.incoming = []
         self._last_sent_snapshot = None
+        self.place, self.character_id = self._choose_place_and_character()
+        self._say_hello()
 
         threading.Thread(target=self._receive_loop, daemon=True).start()
 
     # ------------------------------------------------------------------------
-    # Background listener: parses incoming JSON strings and stores each
-    # message together with its byte size in `self.incoming`.
+    # The new player gets the first free place and a random character that
+    # nobody in the room has.
+    # ------------------------------------------------------------------------
+    def _choose_place_and_character(self):
+        player_count = len(self._receive_message(CONNECT_TIMEOUT)["players"])
+        if player_count >= MAX_PLAYERS:
+            self.close()
+            raise RoomIsFull(f"Room '{self.room_id}' already has {MAX_PLAYERS} players")
+
+        taken_places, taken_characters = self._wait_for_hellos(player_count)
+        place = first_free_place(taken_places, player_count)
+        return place, random_free_character(taken_characters)
+
+    # ------------------------------------------------------------------------
+    # Everyone in the room greets a newcomer with a "hello" that names their
+    # place and character. Wait for all of them, but not over HELLO_TIMEOUT.
+    # Older clients name no place, and their character is only in "move".
+    # ------------------------------------------------------------------------
+    def _wait_for_hellos(self, player_count):
+        places, characters = set(), set()
+        deadline = time.monotonic() + HELLO_TIMEOUT
+        try:
+            while len(places) < player_count:
+                message = self._receive_message(deadline - time.monotonic())
+                if "place" in message:
+                    places.add(message["place"])
+                if "character" in message:
+                    characters.add(message["character"])
+        except TimeoutError:
+            pass
+        return places, characters
+
+    # ------------------------------------------------------------------------
+    # Receive one JSON message and store it, together with its byte size, in
+    # `self.incoming` for the game loop.
+    # ------------------------------------------------------------------------
+    def _receive_message(self, timeout=None):
+        raw = self.ws.recv(timeout)
+        nbytes = len(raw.encode("utf-8")) if isinstance(raw, str) else len(raw)
+        message = json.loads(raw)
+        self.incoming.append((message, nbytes))
+        return message
+
+    # ------------------------------------------------------------------------
+    # Background listener: receives messages until the connection is closed.
+    # It also greets newcomers, because the game loop can not do it while the
+    # window is still opening.
     # ------------------------------------------------------------------------
     def _receive_loop(self):
         try:
-            for raw in self.ws:
-                nbytes = len(raw.encode("utf-8")) if isinstance(raw, str) else len(raw)
-                self.incoming.append((json.loads(raw), nbytes))
+            while True:
+                message = self._receive_message()
+                if message.get("type") == "player_joined":
+                    self._say_hello()
         except Exception:
             pass
         self.incoming.append(({"type": "disconnected"}, 0))
@@ -57,11 +125,18 @@ class NetworkClient:
             return False
 
     # ------------------------------------------------------------------------
-    # Tell the server which FIELD preset this client uses so mismatches
-    # between players in the same room can be detected.
+    # Tell the room which place and character this player has, so newcomers get
+    # others. The FIELD preset is sent too, but nobody checks it yet.
     # ------------------------------------------------------------------------
-    def announce_field(self, field, debug=None):
-        self._send_json({"type": "hello", "field": field}, debug=debug)
+    def _say_hello(self):
+        self._send_json(
+            {
+                "type": "hello",
+                "field": FIELD,
+                "place": self.place,
+                "character": self.character_id,
+            }
+        )
 
     # ------------------------------------------------------------------------
     # Return all messages queued since the last frame and clear the queue.
@@ -101,3 +176,13 @@ class NetworkClient:
     # ------------------------------------------------------------------------
     def close(self):
         self.ws.close()
+
+
+# ----------------------------------------------------------------------------
+# A player who did not name a place is assumed to have the first free one, so
+# one free place is skipped for each of them.
+# ----------------------------------------------------------------------------
+def first_free_place(taken, player_count):
+    free = [place for place in range(MAX_PLAYERS) if place not in taken]
+    silent_players = player_count - len(taken)
+    return free[silent_players]
