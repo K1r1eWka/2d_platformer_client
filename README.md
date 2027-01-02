@@ -53,3 +53,10 @@ respawns at a random safe spawn point with full HP and 5 seconds of
 invulnerability. Moving, jumping, or attacking shortens that protection to
 0.5 seconds. At 0 lives the character disappears and a dark `GAME OVER` screen
 is shown. Click `RETURN TO MAIN MENU` or press `Enter` to return to the menu.
+
+After every 15 seconds of the usual game the whole room gets a random event that
+lasts 15 seconds too. A banner with its name appears a second before it starts,
+and `Back to normal!` appears a second before it ends. There is one event so far:
+
+- `Gravity Flip!` — for 15 seconds everyone is upside down, falls up, and walks
+  under the platforms and clouds. Flying out of the world costs one life.

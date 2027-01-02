@@ -12,7 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 BACKGROUNDS_DIR = ROOT_DIR / "assets" / "characters" / "backgrounds"
 TILESET_PATH = str(ROOT_DIR / "assets" / "tilesets" / "jungle_tileset_16x16.png")
 WEAPONS_DIR = ROOT_DIR / "assets" / "weapons"
-
+CLOUDS_DIR = ROOT_DIR / "assets" / "clouds"
 
 # ----------------------------------------------------------------------------
 # Read simple KEY=VALUE lines from a .env file and store them in os.environ.
@@ -70,10 +70,14 @@ ATTACK_COOLDOWN = 0.45
 RESPAWN_INVULNERABILITY = 5.0
 INVULNERABILITY_AFTER_ACTION = 0.5
 
-# Base physics values tuned for 270p; later scaled to the real window height
-BASE_SPEED = 2.0
-BASE_GRAVITY = 0.45
-BASE_JUMP = -7.0
+# The game is tuned for a world 270 pixels high and scaled to the real one. The
+# window does not matter, so everyone in a room runs and jumps the same way.
+WORLD_SCALE = VIRTUAL_H / 270
+SPEED = 2.0 * WORLD_SCALE
+GRAVITY = 0.45 * WORLD_SCALE
+JUMP = -7.0 * WORLD_SCALE
+# A faster player could fly through a thin platform between two frames
+MAX_FALL_SPEED = 10 * WORLD_SCALE
 FPS = 60
 WINDOW_SCALE = 2
 
@@ -83,6 +87,10 @@ WINDOW_SCALE = 2
 # ============================================================================
 
 NICKNAME_FONT_SIZE = 22
+
+# From the head of a character to the middle of the label, in window pixels
+HEALTH_BAR_DISTANCE = 5
+NICKNAME_DISTANCE = 18
 
 GRASS = (128, 216, 24)
 DARK_GRASS = (16, 120, 40)

@@ -1,15 +1,8 @@
-# Window creation, scaling between virtual world and real screen, and physics scaling.
+# Window creation and scaling between the virtual world and the real screen.
 
 import pygame
 
-from config import (
-    BASE_GRAVITY,
-    BASE_JUMP,
-    BASE_SPEED,
-    VIRTUAL_H,
-    VIRTUAL_W,
-    WINDOW_SCALE,
-)
+from config import VIRTUAL_H, VIRTUAL_W, WINDOW_SCALE
 
 
 # ----------------------------------------------------------------------------
@@ -36,15 +29,6 @@ def make_screen(fullscreen):
     width = min(int(VIRTUAL_W * WINDOW_SCALE), int(desk_w * 0.9))
     height = min(int(VIRTUAL_H * WINDOW_SCALE), int(desk_h * 0.9))
     return pygame.display.set_mode((width, height))
-
-
-# ----------------------------------------------------------------------------
-# Scale movement speed, gravity, and jump strength to match window height
-# so movement feels consistent across different screen sizes.
-# ----------------------------------------------------------------------------
-def physics_for(screen):
-    scale = screen.get_height() / 270
-    return BASE_SPEED * scale, BASE_GRAVITY * scale, BASE_JUMP * scale
 
 
 # ----------------------------------------------------------------------------

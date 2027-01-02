@@ -9,6 +9,7 @@ from config import (
     ATTACK_COOLDOWN,
     ATTACK_RANGE,
     INVULNERABILITY_AFTER_ACTION,
+    MAX_FALL_SPEED,
     MAX_HP,
     MAX_LIVES,
     RESPAWN_INVULNERABILITY,
@@ -38,6 +39,7 @@ class Player:
         self.width = width
         self.height = height
         self.on_ground = True
+        self.upside_down = False
         self.hp = MAX_HP
         self.lives = MAX_LIVES
         self.invulnerability_remaining = 0.0
@@ -58,6 +60,11 @@ class Player:
     @property
     def invulnerable(self) -> bool:
         return self.invulnerability_remaining > 0.0
+
+    # Only possible upside down: at the bottom of the world there is the ground.
+    @property
+    def fell_out_of_world(self) -> bool:
+        return self.upside_down and self.rect.bottom < 0
 
     @property
     def facing(self) -> str:
@@ -95,9 +102,15 @@ class Player:
 
     def jump(self, jump_velocity: float) -> None:
         if self.on_ground and not self.knocked_out and not self.game_over:
-            self.vy = jump_velocity
+            self.vy = -jump_velocity if self.upside_down else jump_velocity
             self.on_ground = False
             self.shorten_invulnerability()
+
+    # Every turn starts the fall anew, so nobody keeps flying the old way.
+    def turn(self, upside_down: bool) -> None:
+        if self.upside_down != upside_down:
+            self.upside_down = upside_down
+            self.vy = 0.0
 
     def trigger_action(self, action: str) -> bool:
         if self.knocked_out or self.game_over:
@@ -128,6 +141,11 @@ class Player:
         self.action_state = "hit"
         self.action_remaining = self.character.animation_duration("hit")
         return damage_dealt
+
+    # Unlike a hit, it ignores the protection that players have after a respawn.
+    def lose_all_health(self) -> None:
+        self.invulnerability_remaining = 0.0
+        self.take_damage(MAX_HP)
 
     def lose_life(self) -> bool:
         if not self.knocked_out or self.lives <= 0:
@@ -190,6 +208,9 @@ class Player:
         world_w: int,
     ) -> None:
         """Move player and resolve horizontal/vertical collisions separately."""
+        # A player without hearts stays where they are
+        if self.game_over:
+            return
         self.dx = 0.0 if self.knocked_out else dx
         old_x = self.x
         self.x = max(0.0, min(self.x + self.dx, world_w - self.width))
@@ -202,7 +223,8 @@ class Player:
         if self.x != old_x:
             self.shorten_invulnerability()
 
-        self.vy += gravity
+        pull = -gravity if self.upside_down else gravity
+        self.vy = pygame.math.clamp(self.vy + pull, -MAX_FALL_SPEED, MAX_FALL_SPEED)
         self.y += self.vy
         self.on_ground = False
         for platform in platforms:
@@ -210,9 +232,10 @@ class Player:
                 continue
             if self.vy > 0:
                 self.y = float(platform.top - self.height)
-                self.on_ground = True
+                self.on_ground = not self.upside_down
             elif self.vy < 0:
                 self.y = float(platform.bottom)
+                self.on_ground = self.upside_down
             self.vy = 0.0
 
     def update_animation(self, dt: float) -> None:
@@ -242,14 +265,19 @@ class Player:
     @property
     def sprite_rect(self) -> pygame.Rect:
         frame = self.character.current_frame()
+        if self.upside_down:
+            return frame.get_rect(midtop=self.rect.midtop)
         return frame.get_rect(midbottom=self.rect.midbottom)
 
     def draw(self, surface: pygame.Surface) -> None:
         if self.invulnerable and int(self.invulnerability_remaining * 10) % 2 == 0:
             return
-        surface.blit(self.character.current_frame(), self.sprite_rect)
+        frame = self.character.current_frame()
+        surface.blit(
+            pygame.transform.flip(frame, False, self.upside_down), self.sprite_rect
+        )
 
-    def snapshot(self) -> tuple[int, int, str, str, str, int, int, float]:
+    def snapshot(self) -> tuple[int, int, str, str, str, int, int, float, bool]:
         return (
             round(self.x),
             round(self.y),
@@ -259,6 +287,7 @@ class Player:
             self.hp,
             self.lives,
             round(self.invulnerability_remaining, 1),
+            self.upside_down,
         )
 
     def move_payload(self) -> dict:
@@ -273,4 +302,5 @@ class Player:
             "hp": self.hp,
             "lives": self.lives,
             "invulnerability": round(self.invulnerability_remaining, 1),
+            "upside_down": self.upside_down,
         }

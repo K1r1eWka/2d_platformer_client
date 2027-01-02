@@ -10,22 +10,30 @@ from config import (
     ATTACK_DAMAGE,
     FIELD,
     FPS,
+    GRAVITY,
+    HEALTH_BAR_DISTANCE,
+    JUMP,
     MAX_HP,
     MAX_LIVES,
+    NICKNAME_DISTANCE,
     NICKNAME_FONT_SIZE,
     PLAYER_H,
     PLAYER_W,
     SERVER,
+    SPEED,
     VIRTUAL_H,
     VIRTUAL_W,
 )
 from cursor import GameCursor
 from debug_overlay import DebugOverlay
 from hud import WeaponHUD
+from events.event import Event
 from level import (
+    build_clouds,
     build_level_visuals,
     build_platforms,
     build_weapon_pickups,
+    hanging_points,
     load_background,
     spawn_points,
 )
@@ -35,7 +43,6 @@ from projectiles import ImpactFlash
 from screen_presenter import (
     fit_to_screen,
     make_screen,
-    physics_for,
     present,
     world_to_screen,
 )
@@ -70,7 +77,6 @@ def run_game(net):
     fullscreen = False
     screen = make_screen(fullscreen)
     cursor = GameCursor()
-    speed, gravity, jump = physics_for(screen)
     world = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
     nickname_font = pygame.font.Font(None, NICKNAME_FONT_SIZE)
     hud_font = pygame.font.Font(None, 20)
@@ -82,6 +88,8 @@ def run_game(net):
     background = load_background()
     platforms = build_platforms()
     platform_visuals = build_level_visuals(platforms)
+    clouds = build_clouds()
+    solids = platforms + [cloud.rect for cloud in clouds]
     x, y = spawn_points(platforms)[net.place]
     player = Player(
         client_id=net.client_id,
@@ -102,6 +110,7 @@ def run_game(net):
     others = {}
     projectiles = []
     flashes = []
+    game_event = Event()
     running = True
     return_to_menu = False
 
@@ -133,7 +142,6 @@ def run_game(net):
                 elif event.key == pygame.K_f:
                     fullscreen = not fullscreen
                     screen = make_screen(fullscreen)
-                    speed, gravity, jump = physics_for(screen)
                 elif player.game_over and event.key in (
                     pygame.K_RETURN,
                     pygame.K_KP_ENTER,
@@ -141,7 +149,7 @@ def run_game(net):
                     return_to_menu = True
                     running = False
                 elif event.key == pygame.K_SPACE:
-                    player.jump(jump)
+                    player.jump(JUMP)
                 elif event.key == pygame.K_h:
                     player.trigger_action("hit")
                 elif event.key == pygame.K_e and nearby_pickup is not None:
@@ -174,15 +182,20 @@ def run_game(net):
                 else:
                     fire_requested = True
 
+        # From time to time an event changes the game for everyone in the room
+        game_event.update(net.room_age, net.event_seed, player)
+
         # Read held movement keys (A/D), move player, and resolve collisions
         keys = pygame.key.get_pressed()
         dx = 0.0
         if keys[pygame.K_a]:
-            dx -= speed
+            dx -= SPEED
         if keys[pygame.K_d]:
-            dx += speed
+            dx += SPEED
 
-        player.update_physics(dx, gravity, platforms, VIRTUAL_W)
+        player.update_physics(dx, GRAVITY, solids, VIRTUAL_W)
+        if player.fell_out_of_world:
+            player.lose_all_health()
         if weapon is not None:
             weapon.update(dt)
 
@@ -207,7 +220,7 @@ def run_game(net):
                     player.center_y,
                     aim_x,
                     aim_y,
-                    platforms=platforms,
+                    platforms=solids,
                 )
                 if new_shots or new_flashes:
                     projectiles.extend(new_shots)
@@ -239,7 +252,7 @@ def run_game(net):
         # spawn flashes on platform/player hits, and fade active flashes
         alive_projectiles = []
         for proj in projectiles:
-            if proj.update(dt, platforms, VIRTUAL_W, VIRTUAL_H):
+            if proj.update(dt, solids, VIRTUAL_W, VIRTUAL_H):
                 hit_target = None
                 if proj.damage > 0:
                     for target in others.values():
@@ -311,6 +324,7 @@ def run_game(net):
                 other.state = msg.get("state", "idle")
                 other.character.set_state(other.state)
                 other.facing = msg.get("facing", "right")
+                other.upside_down = msg.get("upside_down", False)
             elif kind == "damage":
                 target_id = msg.get("target_id")
                 damage = msg.get("damage")
@@ -322,10 +336,7 @@ def run_game(net):
                 ):
                     continue
                 if target_id == player.client_id:
-                    damage_dealt = player.take_damage(damage)
-                    if damage_dealt and player.knocked_out and player.lose_life():
-                        spawn_x, spawn_y = random.choice(spawn_points(platforms))
-                        player.respawn(spawn_x, spawn_y)
+                    player.take_damage(damage)
                     net.reset_snapshot()
                 elif target_id in others:
                     others[target_id].take_damage(damage)
@@ -335,12 +346,18 @@ def run_game(net):
             elif kind == "player_left":
                 others.pop(who, None)
 
-        # Draw the game world in order: background, platforms, other players,
-        # local player, and optional world-space hitboxes (toggled with F4)
+        # A player without health loses a heart and, if any are left, appears again
+        if player.knocked_out and player.lose_life():
+            player.respawn(*choose_respawn_place(player, platforms, solids))
+
+        # Draw the game world in order: background, platforms, clouds, other
+        # players, local player, and optional hitboxes (toggled with F4)
         world.blit(background, (0, 0))
 
         for platform_visual in platform_visuals:
             platform_visual.draw(world)
+        for cloud in clouds:
+            cloud.draw(world)
 
         for pickup in pickups:
             pickup.draw(world)
@@ -364,7 +381,7 @@ def run_game(net):
 
         debug.draw_world_guides(
             world,
-            platforms,
+            solids,
             player.rect,
             player.on_ground,
             player.facing,
@@ -403,9 +420,9 @@ def run_game(net):
                 "on_ground": player.on_ground,
                 "action_state": player.action_state,
                 "action_remaining": player.action_remaining,
-                "speed": speed,
-                "gravity": gravity,
-                "jump": jump,
+                "speed": SPEED,
+                "gravity": GRAVITY,
+                "jump": JUMP,
             }
 
         weapon_debug_data = None
@@ -441,6 +458,8 @@ def run_game(net):
                     game_over_title_font,
                     game_over_button_font,
                 )
+            else:
+                game_event.draw_banner(surf)
             cursor.draw(surf)
 
         present(screen, world, overlay=draw_overlays)
@@ -456,28 +475,43 @@ def run_game(net):
 
 
 # ----------------------------------------------------------------------------
+# A random safe place. Those who are upside down need something above them.
+# ----------------------------------------------------------------------------
+def choose_respawn_place(player, platforms, solids):
+    if player.upside_down:
+        return random.choice(hanging_points(solids))
+    return random.choice(spawn_points(platforms))
+
+
+# ----------------------------------------------------------------------------
 # Write nicknames above the characters. They are drawn on the screen, not in
 # the world, because scaling the world would break the letters.
 # ----------------------------------------------------------------------------
 def draw_nicknames(screen, world, font, players):
     for player in players:
-        above_head = world_to_screen(screen, world, player.sprite_rect.midtop)
-        draw_outlined_text(
-            screen,
-            font,
-            player.client_id,
-            midbottom=(above_head[0], above_head[1] - 10),
-        )
+        center = point_above_head(screen, world, player, NICKNAME_DISTANCE)
+        draw_outlined_text(screen, font, player.client_id, center=center)
+
+
+# ----------------------------------------------------------------------------
+# For those who are upside down "above the head" is lower on the screen.
+# ----------------------------------------------------------------------------
+def point_above_head(screen, world, player, distance):
+    if player.upside_down:
+        x, y = world_to_screen(screen, world, player.sprite_rect.midbottom)
+        return x, y + distance
+    x, y = world_to_screen(screen, world, player.sprite_rect.midtop)
+    return x, y - distance
 
 
 def draw_player_health_bars(screen, world, players):
     for player in players:
-        center = world_to_screen(screen, world, player.sprite_rect.midtop)
+        center = point_above_head(screen, world, player, HEALTH_BAR_DISTANCE)
         heart_width = MAX_LIVES * 8 - 1
         cluster_width = 44 + 3 + heart_width
         left = round(center[0] - cluster_width / 2)
         left = max(0, min(left, screen.get_width() - cluster_width))
-        rect = pygame.Rect(left, round(center[1] - 8), 44, 6)
+        rect = pygame.Rect(left, round(center[1] - 3), 44, 6)
         draw_health_bar(screen, rect, player.hp, MAX_HP)
         draw_player_life_hearts(screen, rect.right + 3, rect.y - 1, player.lives)
 
