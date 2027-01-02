@@ -173,13 +173,11 @@ class Player:
         )
         self.character.update(dt)
 
-    def update_facing(self, cursor_x: float | None = None) -> None:
-        """Look toward the cursor X if provided, otherwise follow movement."""
+    def update_facing(self) -> None:
+        """Face left or right based on horizontal movement direction."""
         if self.knocked_out:
             return
-        if cursor_x is not None:
-            self.facing = "left" if cursor_x < self.center_x else "right"
-        elif self.dx < 0:
+        if self.dx < 0:
             self.facing = "left"
         elif self.dx > 0:
             self.facing = "right"
