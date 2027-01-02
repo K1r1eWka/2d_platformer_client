@@ -1,4 +1,4 @@
-# In-game debug overlay (F3: stats panel, F4: world hitboxes).
+# In-game debug overlay (F3: stats panel, F4: world hitboxes, F5: weapon panel).
 
 from collections import deque
 import time
@@ -88,12 +88,14 @@ class DebugOverlay:
         self,
         enabled: bool = True,
         show_hitboxes: bool = False,
+        show_weapon: bool = True,
         refresh_interval: float = 0.1,
         font_size: int = 14,
         pos: tuple[int, int] = (12, 12),
     ) -> None:
         self.enabled = enabled
         self.show_hitboxes = show_hitboxes
+        self.show_weapon = show_weapon
         self.refresh_interval = refresh_interval
         self.font_size = font_size
         self.pos = pos
@@ -106,6 +108,8 @@ class DebugOverlay:
         self._world_font_cache: dict[int, pygame.font.Font] = {}
         self._panel_cache: pygame.Surface | None = None
         self._last_refresh = -1.0
+        self._weapon_panel_cache: pygame.Surface | None = None
+        self._last_weapon_refresh = -1.0
 
     def _get_font(self) -> pygame.font.Font:
         if self._font is None:
@@ -128,7 +132,7 @@ class DebugOverlay:
         return self._world_font_cache[size]
 
     def handle_event(self, event: pygame.event.Event) -> bool:
-        """Toggle panel with F3 and world hitboxes with F4."""
+        """Toggle main panel (F3), hitboxes (F4), and weapon panel (F5)."""
         if event.type != pygame.KEYDOWN:
             return False
         if event.key == pygame.K_F3:
@@ -138,6 +142,11 @@ class DebugOverlay:
         if event.key == pygame.K_F4:
             self.show_hitboxes = not self.show_hitboxes
             self._last_refresh = -1.0
+            return True
+        if event.key == pygame.K_F5:
+            self.show_weapon = not self.show_weapon
+            self._last_refresh = -1.0
+            self._last_weapon_refresh = -1.0
             return True
         return False
 
@@ -220,15 +229,75 @@ class DebugOverlay:
             ),
             (
                 f"F3: panel   F4: hitboxes ({'on' if self.show_hitboxes else 'off'})   "
-                f"F: fullscreen",
+                f"F5: weapon ({'on' if self.show_weapon else 'off'})",
                 self.HINT_COLOR,
             ),
         ]
         return lines
 
-    def _render_panel(self, data: dict) -> pygame.Surface:
+    def _build_weapon_lines(self, wdata: dict) -> list[tuple[str, tuple[int, int, int]]]:
+        if not wdata.get("equipped", True):
+            return [
+                ("[ Weapon Debug ]", self.HEADER_COLOR),
+                ("Weapon: none (empty hands)", self.HINT_COLOR),
+                (f"Active shots: {wdata.get('active_shots', 0)}", self.TEXT_COLOR),
+                ("E: pick up nearby weapon", self.HINT_COLOR),
+                ("F5: toggle weapon debug", self.HINT_COLOR),
+            ]
+        ready = bool(wdata.get("ready", True))
+        rem = float(wdata.get("cooldown_rem", 0.0))
+        ready_text = "ready" if ready else f"cooldown ({rem:.2f}s)"
+        ready_color = self.OK_COLOR if ready else self.ERR_COLOR
+        is_firing = bool(wdata.get("is_firing", False))
+        blocked = bool(wdata.get("last_blocked", False))
+
+        return [
+            ("[ Weapon Debug ]", self.HEADER_COLOR),
+            (f"Weapon: {wdata.get('name', '?')} ({wdata.get('id', '?')})", self.TEXT_COLOR),
+            (
+                f"Sprite: {wdata.get('sprite_size', '?')}  "
+                f"scale={wdata.get('scale', 1)}x  base={wdata.get('base_angle', 0)}°",
+                self.TEXT_COLOR,
+            ),
+            (
+                f"Mode: {wdata.get('mode', '?')}",
+                self.OK_COLOR if is_firing else self.TEXT_COLOR,
+            ),
+            (
+                f"Use: {wdata.get('use_rem', 0.0):.2f}s / {wdata.get('use_time', 0.0):.2f}s  "
+                f"recoil={wdata.get('recoil', 0.0):.1f}px",
+                self.TEXT_COLOR,
+            ),
+            (
+                f"Angle: {wdata.get('angle', 0.0):+6.1f}°  "
+                f"rot={wdata.get('rotate_angle', 0.0):+6.1f}°  "
+                f"flip={'yes' if wdata.get('flipped') else 'no'}",
+                self.TEXT_COLOR,
+            ),
+            (
+                f"Blocked hit: {'yes' if blocked else 'no'}",
+                self.ERR_COLOR if blocked else self.OK_COLOR,
+            ),
+            (
+                f"Stats: dmg={wdata.get('damage', 0)}  "
+                f"cd={wdata.get('cooldown', 0.0):.2f}s  "
+                f"spd={wdata.get('projectile_speed', 0.0):.0f}",
+                self.TEXT_COLOR,
+            ),
+            (
+                f"Shot: pellets={wdata.get('pellets', 1)}  "
+                f"spread={wdata.get('spread_deg', 0.0):.1f}°  "
+                f"active={wdata.get('active_shots', 0)}",
+                self.TEXT_COLOR,
+            ),
+            (f"Status: {ready_text}", ready_color),
+            ("F5: toggle weapon debug", self.HINT_COLOR),
+        ]
+
+    def _render_lines_panel(
+        self, lines: list[tuple[str, tuple[int, int, int]]]
+    ) -> pygame.Surface:
         font = self._get_font()
-        lines = self._build_lines(data)
         rendered = [font.render(text, True, color) for text, color in lines]
 
         pad_x, pad_y = 10, 8
@@ -262,9 +331,25 @@ class DebugOverlay:
             return
         now = time.monotonic()
         if self._panel_cache is None or now - self._last_refresh >= self.refresh_interval:
-            self._panel_cache = self._render_panel(data)
+            self._panel_cache = self._render_lines_panel(self._build_lines(data))
             self._last_refresh = now
         screen.blit(self._panel_cache, self.pos)
+
+    def draw_weapon_panel(self, screen: pygame.Surface, wdata: dict) -> None:
+        """Draw separate weapon debug panel anchored to the top-right corner."""
+        if not self.show_weapon:
+            return
+        now = time.monotonic()
+        if (
+            self._weapon_panel_cache is None
+            or now - self._last_weapon_refresh >= self.refresh_interval
+        ):
+            self._weapon_panel_cache = self._render_lines_panel(
+                self._build_weapon_lines(wdata)
+            )
+            self._last_weapon_refresh = now
+        x = screen.get_width() - self._weapon_panel_cache.get_width() - self.pos[0]
+        screen.blit(self._weapon_panel_cache, (max(self.pos[0], x), self.pos[1]))
 
     def draw_world_guides(
         self,
