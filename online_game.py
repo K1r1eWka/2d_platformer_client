@@ -21,14 +21,17 @@ from config import (
 )
 from cursor import GameCursor
 from debug_overlay import DebugOverlay
+from hud import WeaponHUD
 from level import (
     build_level_visuals,
     build_platforms,
+    build_weapon_pickups,
     load_background,
     spawn_points,
 )
 from network import NetworkClient
 from player import Player
+from projectiles import ImpactFlash
 from screen_presenter import (
     fit_to_screen,
     make_screen,
@@ -37,6 +40,7 @@ from screen_presenter import (
     world_to_screen,
 )
 from text import draw_outlined_text
+from weapons import WeaponPickup, create_weapon
 
 
 # ----------------------------------------------------------------------------
@@ -87,15 +91,19 @@ def run_game(net):
         width=PLAYER_W,
         height=PLAYER_H,
     )
+    weapon = None  # Start with empty hands; pick up a wand on the map with E
+    weapon_hud = WeaponHUD()
+    pickups = build_weapon_pickups(platforms)
     pygame.display.set_caption(
         f"platformer — {net.client_id} ({player.character.DISPLAY_NAME})"
     )
 
     # Other players currently in the room: client_id -> Player
     others = {}
+    projectiles = []
+    flashes = []
     running = True
     return_to_menu = False
-    attack_pressed = False
 
     # ========================================================================
     # Main game loop (runs once every frame until the player closes the game)
@@ -103,9 +111,17 @@ def run_game(net):
     while running:
         # Limit frame rate to FPS and compute seconds passed since last frame
         dt = clock.tick(FPS) / 1000.0
-        attack_pressed = False
 
-        # Handle window events, hotkeys, jumping, hit animation, and mouse attack
+        # Find the closest weapon pickup the player can interact with (key E)
+        interact_rect = player.rect.inflate(30, 30)
+        nearby_pickup = None
+        for pickup in pickups:
+            if interact_rect.colliderect(pickup.rect):
+                nearby_pickup = pickup
+                break
+
+        # Handle window events, hotkeys, pickup/drop, jumping, and fire clicks
+        fire_requested = False
         for event in pygame.event.get():
             if debug.handle_event(event):
                 continue
@@ -128,16 +144,37 @@ def run_game(net):
                     player.jump(jump)
                 elif event.key == pygame.K_h:
                     player.trigger_action("hit")
+                elif event.key == pygame.K_e and nearby_pickup is not None:
+                    old_weapon = weapon
+                    weapon = create_weapon(nearby_pickup.weapon_id)
+                    pickups.remove(nearby_pickup)
+                    if old_weapon is not None:
+                        pickups.append(
+                            WeaponPickup(
+                                old_weapon.weapon_id,
+                                nearby_pickup.x,
+                                nearby_pickup.y,
+                            )
+                        )
+                    nearby_pickup = None
+                elif event.key == pygame.K_q and weapon is not None:
+                    pickups.append(
+                        WeaponPickup(
+                            weapon.weapon_id,
+                            player.center_x,
+                            player.rect.bottom - 22,
+                        )
+                    )
+                    weapon = None
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if player.game_over:
                     if game_over_button_rect(screen).collidepoint(event.pos):
                         return_to_menu = True
                         running = False
                 else:
-                    attack_pressed = True
+                    fire_requested = True
 
-        # Read held movement keys (A/D), move player, resolve collisions,
-        # turn toward the mouse cursor, and advance the character animation
+        # Read held movement keys (A/D), move player, and resolve collisions
         keys = pygame.key.get_pressed()
         dx = 0.0
         if keys[pygame.K_a]:
@@ -145,25 +182,75 @@ def run_game(net):
         if keys[pygame.K_d]:
             dx += speed
 
-        cursor_x = (
-            cursor.world_pos(screen, world)[0] if pygame.mouse.get_focused() else None
-        )
         player.update_physics(dx, gravity, platforms, VIRTUAL_W)
-        player.update_facing(cursor_x)
-        if attack_pressed and player.trigger_action("attack"):
-            for target in others.values():
-                if (
-                    not target.knocked_out
-                    and not target.invulnerable
-                    and player.attack_rect.colliderect(target.rect)
-                    and net.send_damage(
-                        target.client_id,
-                        ATTACK_DAMAGE,
-                        debug=debug,
-                    )
-                ):
-                    target.take_damage(ATTACK_DAMAGE)
+        if weapon is not None:
+            weapon.update(dt)
+
+            # Hold LMB to keep the wand raised and auto-fire on cooldown
+            mouse_held = (
+                not player.knocked_out
+                and not player.game_over
+                and pygame.mouse.get_pressed()[0]
+            )
+            if not player.knocked_out and not player.game_over and (
+                fire_requested or mouse_held
+            ):
+                if pygame.mouse.get_focused():
+                    aim_x, aim_y = cursor.world_pos(screen, world)
+                else:
+                    aim_x = player.center_x + (100 if player.facing == "right" else -100)
+                    aim_y = player.center_y
+                if mouse_held:
+                    weapon.hold_aim(player.center_x, player.center_y, aim_x, aim_y)
+                new_shots, new_flashes = weapon.fire(
+                    player.center_x,
+                    player.center_y,
+                    aim_x,
+                    aim_y,
+                    platforms=platforms,
+                )
+                if new_shots or new_flashes:
+                    projectiles.extend(new_shots)
+                    flashes.extend(new_flashes)
+
+            # Update player facing (shot direction overrides movement while firing)
+            if weapon.facing_override is not None:
+                player.facing = weapon.facing_override
+            else:
+                player.update_facing()
+        else:
+            player.update_facing()
+            if fire_requested and player.trigger_action("attack"):
+                for target in others.values():
+                    if (
+                        not target.knocked_out
+                        and not target.invulnerable
+                        and player.attack_rect.colliderect(target.rect)
+                        and net.send_damage(
+                            target.client_id,
+                            ATTACK_DAMAGE,
+                            debug=debug,
+                        )
+                    ):
+                        target.take_damage(ATTACK_DAMAGE)
         player.update_animation(dt)
+
+        # Move active projectiles, spawn flashes on platform hits, and fade flashes
+        alive_projectiles = []
+        for proj in projectiles:
+            if proj.update(dt, platforms, VIRTUAL_W, VIRTUAL_H):
+                alive_projectiles.append(proj)
+            elif proj.hit_pos is not None:
+                flashes.append(
+                    ImpactFlash(
+                        proj.hit_pos[0],
+                        proj.hit_pos[1],
+                        color=proj.flash_color,
+                        core_color=proj.flash_core,
+                    )
+                )
+        projectiles = alive_projectiles
+        flashes = [flash for flash in flashes if flash.update(dt)]
 
         # Process all network messages received since the last frame
         for msg in net.drain_messages(debug=debug):
@@ -230,13 +317,25 @@ def run_game(net):
         for platform_visual in platform_visuals:
             platform_visual.draw(world)
 
+        for pickup in pickups:
+            pickup.draw(world)
+
         for other in others.values():
             other.update_remote(dt)
             if not other.knocked_out:
                 other.draw(world)
 
         if not player.knocked_out:
+            if weapon is not None and not weapon.is_firing:
+                weapon.draw_holstered(world, player.center_x, player.center_y, player.facing)
             player.draw(world)
+            if weapon is not None and weapon.is_firing:
+                weapon.draw_active(world, player.center_x, player.center_y)
+
+        for proj in projectiles:
+            proj.draw(world)
+        for flash in flashes:
+            flash.draw(world)
 
         debug.draw_world_guides(
             world,
@@ -284,6 +383,13 @@ def run_game(net):
                 "jump": jump,
             }
 
+        weapon_debug_data = None
+        if debug.show_weapon:
+            if weapon is not None:
+                weapon_debug_data = weapon.debug_info(active_shots=len(projectiles))
+            else:
+                weapon_debug_data = {"equipped": False, "active_shots": len(projectiles)}
+
         def draw_overlays(surf):
             visible_players = [
                 other for other in others.values() if not other.knocked_out
@@ -294,8 +400,16 @@ def run_game(net):
             draw_player_health_bars(surf, world, visible_players)
             draw_main_health_bar(surf, player, hud_font)
             draw_life_hearts(surf, player)
+            if nearby_pickup is not None and not player.knocked_out and not player.game_over:
+                pos = world_to_screen(surf, world, (nearby_pickup.x, nearby_pickup.rect.top - 6))
+                draw_outlined_text(
+                    surf, nickname_font, f"[E] {nearby_pickup.name}", midbottom=pos
+                )
+            weapon_hud.draw(surf, weapon, nearby_pickup=nearby_pickup)
             if debug_data is not None:
                 debug.draw(surf, debug_data)
+            if weapon_debug_data is not None:
+                debug.draw_weapon_panel(surf, weapon_debug_data)
             if player.game_over:
                 draw_game_over_overlay(
                     surf,

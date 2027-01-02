@@ -15,6 +15,7 @@ from config import (
     VIRTUAL_W,
 )
 from platforms import build_platforms_visuals, make_platform_rect
+from weapons import WeaponPickup
 
 # How far from the sides of the world the first two players appear
 SPAWN_MARGIN = VIRTUAL_W // 7
@@ -83,3 +84,16 @@ def load_background():
     path = random.choice(sorted(BACKGROUNDS_DIR.glob("*.png")))
     image = pygame.image.load(str(path)).convert()
     return pygame.transform.scale(image, (VIRTUAL_W, VIRTUAL_H))
+
+
+# ----------------------------------------------------------------------------
+# Place starting weapon pickups on the arena platforms (fire_wand on left,
+# green_wand on right, both easy to reach from the ground).
+# ----------------------------------------------------------------------------
+def build_weapon_pickups(platforms):
+    left_low = platforms[1]
+    right_low = platforms[3]
+    return [
+        WeaponPickup("fire_wand", left_low.centerx, left_low.top - 22),
+        WeaponPickup("green_wand", right_low.centerx, right_low.top - 22),
+    ]

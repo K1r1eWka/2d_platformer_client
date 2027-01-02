@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent
 BACKGROUNDS_DIR = ROOT_DIR / "assets" / "characters" / "backgrounds"
 TILESET_PATH = str(ROOT_DIR / "assets" / "tilesets" / "jungle_tileset_16x16.png")
+WEAPONS_DIR = ROOT_DIR / "assets" / "weapons"
 
 
 # ----------------------------------------------------------------------------
